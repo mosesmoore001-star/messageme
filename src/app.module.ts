@@ -7,20 +7,49 @@ import { UsersModule } from './users/users.module';
 import { TokenModule } from './token/token.module';
 import { PresenceModule } from './presence/presence.module';
 import { PrismaModule } from './prisma/prisma.module';
-
-import { CacheModule } from '@nestjs/cache-manager';
-// import { redisStore } from 'cache-manager-redis-yet';
 import { MessagingModule } from './messaging/messaging.module';
 import { StorageModule } from './storage/storage.module';
 import { SearchModule } from './search/search.module';
 
+import { CacheModule } from '@nestjs/cache-manager';
+import { redisStore } from 'cache-manager-redis-yet';
+
+/**
+ * Resolve Redis connection URL from environment variables.
+ * Supports both a single REDIS_URL and Railway-injected REDISHOST + REDISPORT.
+ */
+function getRedisUrl(): string | null {
+  if (process.env.REDIS_URL) return process.env.REDIS_URL;
+
+  // Railway injects REDISHOST, REDISPORT, REDISPASSWORD separately
+  const host = process.env.REDISHOST;
+  const port = process.env.REDISPORT || '6379';
+  const password = process.env.REDISPASSWORD;
+
+  if (host) {
+    return password
+      ? `redis://:${password}@${host}:${port}`
+      : `redis://${host}:${port}`;
+  }
+
+  return null;
+}
+
 @Module({
   imports: [
-    // To enable Redis, uncomment the store configuration below and ensure Redis is running:
-    CacheModule.register({ 
+    CacheModule.registerAsync({
       isGlobal: true,
-      // store: redisStore,
-      // url: process.env.REDIS_URL || 'redis://localhost:6379',
+      useFactory: async () => {
+        const redisUrl = getRedisUrl();
+        if (redisUrl) {
+          return {
+            store: await redisStore({ url: redisUrl }),
+            ttl: 900000,
+          };
+        }
+        // Fallback to in-memory cache for local dev
+        return { ttl: 900000 };
+      },
     }),
     PrismaModule,
     AuthModule,

@@ -11,8 +11,14 @@ import { SearchService } from '../search/search.service';
 import { RegisterDto } from '../auth/dto/register.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { UpdatePrivacyDto } from './dto/update-privacy.dto';
-import { User, PresenceVisibility, UserStatus } from '@prisma/client';
+import { User, PresenceVisibility } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
+
+// ─── TTL Constants (ms) ───────────────────────────────────────────────────────
+const TTL = {
+  USER_PROFILE: 15 * 60 * 1000,      // 15 min
+  PRESENCE: 10 * 60 * 1000,          // 10 min
+};
 
 @Injectable()
 export class UsersService {
@@ -56,6 +62,7 @@ export class UsersService {
     return this.prisma.user.findUnique({ where: { email } });
   }
 
+  // Cache-Aside pattern for User profile
   async findById(id: string): Promise<User> {
     const cacheKey = `user:profile:${id}`;
     const cachedUser = await this.cacheManager.get<User>(cacheKey);
@@ -66,8 +73,9 @@ export class UsersService {
       throw new NotFoundException('User not found');
     }
     
-    // Cache for 15 minutes (900000 ms)
-    await this.cacheManager.set(cacheKey, user, 900000);
+    // Add jitter to TTL to prevent cache avalanche
+    const ttl = TTL.USER_PROFILE + Math.floor(Math.random() * 60000);
+    await this.cacheManager.set(cacheKey, user, ttl);
     return user;
   }
 
@@ -126,6 +134,7 @@ export class UsersService {
       },
     });
     
+    // Write-Through Invalidation
     await this.invalidateProfileCache(userId);
     await this.searchService.indexUser(updated);
 
@@ -140,6 +149,7 @@ export class UsersService {
         presenceVisibility: dto.presenceVisibility as PresenceVisibility,
       },
     });
+    
     await this.invalidateProfileCache(userId);
     return updated;
   }
@@ -150,6 +160,7 @@ export class UsersService {
       where: { id: userId },
       data: { profilePictureUrl: url },
     });
+    
     await this.invalidateProfileCache(userId);
     await this.searchService.indexUser(updated);
 
@@ -165,7 +176,7 @@ export class UsersService {
   ): Promise<{ users: Partial<User>[]; nextCursor: string | null }> {
     const offset = cursor ? parseInt(Buffer.from(cursor, 'base64').toString(), 10) : 0;
 
-    // Use Meilisearch instead of Postgres
+    // Use Meilisearch for Level 3 search efficiency
     const meiliResults = await this.searchService.searchUsers(query, limit, offset);
     
     let nextCursor: string | null = null;
@@ -183,7 +194,9 @@ export class UsersService {
       where: { id: userId },
       data: { isOnline: true },
     });
-    await this.cacheManager.set(`presence:user:${userId}`, 'ONLINE', 0);
+    
+    // Update presence status in Redis immediately
+    await this.cacheManager.set(`presence:user:${userId}`, 'ONLINE', TTL.PRESENCE);
     await this.invalidateProfileCache(userId);
     await this.searchService.indexUser(updated);
   }
@@ -196,7 +209,9 @@ export class UsersService {
         lastSeenAt: new Date(),
       },
     });
-    await this.cacheManager.set(`presence:user:${userId}`, 'OFFLINE', 0);
+    
+    // Update presence status in Redis immediately
+    await this.cacheManager.set(`presence:user:${userId}`, 'OFFLINE', TTL.PRESENCE);
     await this.invalidateProfileCache(userId);
     await this.searchService.indexUser(updated);
   }
@@ -215,6 +230,7 @@ export class UsersService {
       return { userId: target.id, isOnline: null, lastSeenAt: null };
     }
 
+    // Check Redis for the most current presence status
     const cachedStatus = await this.cacheManager.get<string>(`presence:user:${targetId}`);
     
     return {

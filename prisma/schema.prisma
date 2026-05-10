@@ -1,0 +1,133 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserStatus {
+  ACTIVE
+  BLOCKED
+}
+
+enum PresenceVisibility {
+  everyone
+  contacts
+  nobody
+}
+
+model User {
+  id                 String             @id @default(uuid()) @db.Uuid
+  username           String             @unique @db.VarChar(30)
+  displayName        String             @default("") @map("display_name") @db.VarChar(100)
+  email              String             @unique @db.VarChar(255)
+  phoneNumber        String?            @unique @map("phone_number") @db.VarChar(20)
+  passwordHash       String             @map("password_hash") @db.VarChar
+  bio                String?            @db.VarChar(250)
+  profilePictureUrl  String?            @map("profile_picture_url") @db.VarChar
+  lastSeenAt         DateTime?          @map("last_seen_at") @db.Timestamptz
+  isOnline           Boolean            @default(false) @map("is_online")
+  presenceVisibility PresenceVisibility @default(everyone) @map("presence_visibility")
+  status             UserStatus         @default(ACTIVE)
+  createdAt          DateTime           @default(now()) @map("created_at")
+  updatedAt          DateTime           @updatedAt @map("updated_at")
+
+  devices                  UserDevice[]
+  refreshTokens            RefreshToken[]
+  conversationParticipants ConversationParticipant[]
+  sentMessages             Message[]
+  messageReceipts          MessageReceipt[]
+
+  @@index([username], map: "idx_users_username")
+  @@index([email], map: "idx_users_email")
+  @@index([phoneNumber], map: "idx_users_phone")
+  @@index([isOnline], map: "idx_users_online")
+  @@map("users")
+}
+
+model UserDevice {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @map("user_id") @db.Uuid
+  deviceType   String?   @map("device_type") @db.VarChar(30)
+  pushToken    String?   @map("push_token") @db.Text
+  lastActiveAt DateTime? @map("last_active_at") @db.Timestamp
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamp
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_devices")
+}
+
+model RefreshToken {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  tokenHash  String    @map("token_hash")
+  deviceInfo String?   @map("device_info")
+  ipAddress  String?   @map("ip_address")
+  expiresAt  DateTime  @map("expires_at")
+  revoked    Boolean   @default(false)
+  createdAt  DateTime  @default(now()) @map("created_at")
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamp
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("refresh_tokens")
+}
+
+enum MessageStatus {
+  SENT
+  DELIVERED
+  READ
+}
+
+model Conversation {
+  id        String   @id @default(uuid()) @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamp
+
+  participants ConversationParticipant[]
+  messages     Message[]
+
+  @@map("conversations")
+}
+
+model ConversationParticipant {
+  conversationId String   @map("conversation_id") @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  joinedAt       DateTime @default(now()) @map("joined_at") @db.Timestamp
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([conversationId, userId])
+  @@map("conversation_participants")
+}
+
+model Message {
+  id             String        @id @default(uuid()) @db.Uuid
+  conversationId String        @map("conversation_id") @db.Uuid
+  senderId       String        @map("sender_id") @db.Uuid
+  messageText    String        @map("message_text") @db.Text
+  status         MessageStatus @default(SENT)
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamp
+
+  conversation Conversation     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User             @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  receipts     MessageReceipt[]
+
+  @@map("messages")
+}
+
+model MessageReceipt {
+  messageId   String    @map("message_id") @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  deliveredAt DateTime? @map("delivered_at") @db.Timestamp
+  readAt      DateTime? @map("read_at") @db.Timestamp
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId])
+  @@map("message_receipts")
+}
